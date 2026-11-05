@@ -13,8 +13,9 @@ const EXPIRA_APOS_DIAS = 7;
 // Ex. de vercel.json:
 // { "crons": [{ "path": "/api/cron/cobranca-assinatura?secret=...", "schedule": "0 * * * *" }] }
 export async function GET(req: NextRequest) {
+  // Falha fechada: sem segredo configurado, ninguém entra (antes ficava aberto).
   const secretEsperado = process.env.CRON_SECRET;
-  if (secretEsperado && req.nextUrl.searchParams.get("secret") !== secretEsperado) {
+  if (!secretEsperado || req.nextUrl.searchParams.get("secret") !== secretEsperado) {
     return new NextResponse("Forbidden", { status: 403 });
   }
 

@@ -10,6 +10,13 @@ import { enviarMensagemParaLead } from "@/lib/mensageria";
 // a extração abaixo, o resto do fluxo (idempotência, atualização de status,
 // aviso ao lead) não muda.
 export async function POST(req: NextRequest) {
+  // Falha fechada: cadastre a URL no ZapSign como .../api/webhooks/zapsign?secret=SEGREDO
+  // e defina o mesmo valor em ZAPSIGN_WEBHOOK_SECRET.
+  const secretEsperado = process.env.ZAPSIGN_WEBHOOK_SECRET;
+  if (!secretEsperado || req.nextUrl.searchParams.get("secret") !== secretEsperado) {
+    return new NextResponse("Forbidden", { status: 403 });
+  }
+
   const body = await req.json();
 
   const token: string | undefined = body.token ?? body.doc?.token;

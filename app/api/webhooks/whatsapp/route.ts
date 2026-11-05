@@ -10,8 +10,9 @@ import { transcreverAudio } from "@/lib/transcricao";
 // como .../api/webhooks/whatsapp?secret=SEU_SEGREDO e defina o mesmo valor em
 // ZAPI_WEBHOOK_SECRET.
 export async function POST(req: NextRequest) {
+  // Falha fechada: sem segredo configurado, ninguém entra (antes ficava aberto).
   const secretEsperado = process.env.ZAPI_WEBHOOK_SECRET;
-  if (secretEsperado && req.nextUrl.searchParams.get("secret") !== secretEsperado) {
+  if (!secretEsperado || req.nextUrl.searchParams.get("secret") !== secretEsperado) {
     return new NextResponse("Forbidden", { status: 403 });
   }
 

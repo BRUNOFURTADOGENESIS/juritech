@@ -14,6 +14,13 @@ const schema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  // Falha fechada: sem isso qualquer pessoa faria o sistema enviar e-mail pra qualquer endereço.
+  // Cadastre a URL no provedor como .../api/webhooks/email?secret=SEGREDO e defina EMAIL_WEBHOOK_SECRET.
+  const secretEsperado = process.env.EMAIL_WEBHOOK_SECRET;
+  if (!secretEsperado || req.nextUrl.searchParams.get("secret") !== secretEsperado) {
+    return new NextResponse("Forbidden", { status: 403 });
+  }
+
   const body = schema.parse(await req.json());
 
   let lead = await prisma.lead.findFirst({ where: { email: body.from } });

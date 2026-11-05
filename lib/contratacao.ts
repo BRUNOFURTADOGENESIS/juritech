@@ -25,8 +25,15 @@ export function textoContrato(params: {
     `OBJETO: prestação de serviços advocatícios relativos a ${tipoCaso}.`,
     "",
     "DOS HONORÁRIOS",
-    `1. Honorário inicial fixo de R$ ${honorarioInicial.toFixed(2)}, devido na assinatura deste instrumento.`,
-    `2. Honorário de êxito de ${(percentualExito * 100).toFixed(0)}% sobre o proveito econômico obtido, devido ao final do processo em caso de êxito.`,
+    ...(honorarioInicial > 0
+      ? [
+          `1. Honorário inicial fixo de R$ ${honorarioInicial.toFixed(2)}, devido na assinatura deste instrumento.`,
+          `2. Honorário de êxito de ${(percentualExito * 100).toFixed(0)}% sobre o proveito econômico obtido, devido ao final do processo em caso de êxito.`,
+        ]
+      : [
+          "1. Não há honorário inicial: nada é devido pelo CONTRATANTE na assinatura deste instrumento.",
+          `2. Honorário exclusivamente de êxito, de ${(percentualExito * 100).toFixed(0)}% sobre o proveito econômico obtido, devido somente ao final do processo e apenas em caso de êxito.`,
+        ]),
     "",
     "As partes elegem o foro do domicílio do CONTRATANTE para dirimir eventuais controvérsias.",
   ].join("\n");
