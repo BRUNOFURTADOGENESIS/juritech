@@ -7,6 +7,7 @@ import { LogoMark } from "./Logo";
 const ITENS = [
   { href: "/", label: "Visão geral", icon: "◧" },
   { href: "/atendimento", label: "Atendimento", icon: "◈" },
+  { href: "/whatsapp", label: "WhatsApp", icon: "◍" },
   { href: "/casos", label: "Casos", icon: "◫" },
   { href: "/agendamento", label: "Agendamento", icon: "◔" },
   { href: "/auditor", label: "Auditor bancário", icon: "◉" },
