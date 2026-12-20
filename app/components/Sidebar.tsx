@@ -12,6 +12,7 @@ const ITENS = [
   { href: "/agendamento", label: "Agendamento", icon: "◔" },
   { href: "/auditor", label: "Auditor bancário", icon: "◉" },
   { href: "/tipos-caso", label: "Tipos de caso", icon: "◪" },
+  { href: "/modelos", label: "Modelos (Dr. Carlos)", icon: "◬" },
   { href: "/metricas", label: "Métricas", icon: "◩" },
 ];
 
