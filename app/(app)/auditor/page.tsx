@@ -2,11 +2,15 @@
 
 import { useRef, useState } from "react";
 import { Card } from "@/app/components/Card";
+import { estimarCustoUsd, type PlanoDoPdf } from "@/lib/dividir-pdf";
 
 type Anexo = { nome: string; tipo: "pdf" | "texto"; dados: string };
 type Turno = { papel: "usuario" | "auditor"; texto: string; anexo?: Anexo; codigoExecutado?: boolean };
 
 const LIMITE_BYTES = 3 * 1024 * 1024;
+const LIMITE_PDF_GRANDE = 150 * 1024 * 1024;
+const CABECALHO_CSV = "pagina;data;descricao;valor;saldo";
+const DOLAR_APROX = 6; // só para a estimativa na tela
 
 const ATALHOS = [
   "Audite este extrato: entradas, saídas, tarifas, duplicidades e divergências de saldo.",
@@ -82,22 +86,119 @@ export default function AuditorPage() {
   const [loading, setLoading] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const inputArquivo = useRef<HTMLInputElement>(null);
+  const [preparando, setPreparando] = useState<string | null>(null);
+  const [plano, setPlano] = useState<(PlanoDoPdf & { nome: string }) | null>(null);
+  const [lendo, setLendo] = useState<{ feitas: number; total: number } | null>(null);
+  const lidas = useRef<Map<number, { csv: string; avisos: string[] }>>(new Map());
+  const cancelado = useRef(false);
+  const [jaTentou, setJaTentou] = useState(false);
 
   async function escolher(f: File | undefined) {
     setErro(null);
     if (!f) return;
     if (!/\.(pdf|csv|txt|ofx)$/i.test(f.name)) return setErro("Envie PDF, CSV, TXT ou OFX.");
-    if (f.size > LIMITE_BYTES) return setErro("Arquivo acima de 3 MB. Envie um período menor do extrato.");
+    const ehPdf = /\.pdf$/i.test(f.name);
+    if (f.size > LIMITE_BYTES && !ehPdf) {
+      return setErro("CSV, TXT ou OFX acima de 3 MB: divida por mês (um arquivo por mês) e envie um de cada vez.");
+    }
+    if (f.size > LIMITE_PDF_GRANDE) return setErro("PDF acima de 150 MB. Divida o arquivo em partes menores.");
+
+    if (ehPdf && f.size > LIMITE_BYTES) {
+      // PDF grande: divide no navegador e pede confirmação antes de gastar com a leitura.
+      try {
+        setPreparando("Abrindo o arquivo…");
+        const { dividirPdf } = await import("@/lib/dividir-pdf");
+        const p = await dividirPdf(await f.arrayBuffer(), (a, t) => setPreparando(`Analisando as páginas: ${a} de ${t}…`));
+        lidas.current = new Map();
+        setJaTentou(false);
+        setAnexo(null);
+        setPlano({ ...p, nome: f.name });
+      } catch (e) {
+        setErro(e instanceof Error ? e.message : "Não consegui abrir este PDF. Ele pode estar protegido por senha ou corrompido.");
+      } finally {
+        setPreparando(null);
+      }
+      return;
+    }
     try {
+      setPlano(null);
       setAnexo(await lerArquivo(f));
     } catch (e) {
       setErro(e instanceof Error ? e.message : "Não consegui ler o arquivo.");
     }
   }
 
+  async function lerParte(parte: PlanoDoPdf["partes"][number]) {
+    let ultimoErro = "Falha ao ler.";
+    for (let tentativa = 0; tentativa < 3; tentativa++) {
+      const res = await fetch("/api/auditor/extrair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dados: parte.dados, paginaInicial: parte.paginaInicial, paginaFinal: parte.paginaFinal }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok) return d as { csv: string; avisos: string[] };
+      ultimoErro = d.error ?? ultimoErro;
+      if (res.status === 400 || res.status === 401) break;
+      await new Promise((r) => setTimeout(r, 2500 * (tentativa + 1)));
+    }
+    throw new Error(`Parte das páginas ${parte.paginaInicial} a ${parte.paginaFinal}: ${ultimoErro}`);
+  }
+
+  async function confirmarLeitura() {
+    if (!plano) return;
+    setErro(null);
+    cancelado.current = false;
+    setJaTentou(true);
+    const pendentes = plano.partes.filter((p) => !lidas.current.has(p.numero));
+    setLendo({ feitas: plano.partes.length - pendentes.length, total: plano.partes.length });
+    let proxima = 0;
+    let falha: string | null = null;
+    const trabalhador = async () => {
+      while (!falha && !cancelado.current && proxima < pendentes.length) {
+        const parte = pendentes[proxima++];
+        try {
+          lidas.current.set(parte.numero, await lerParte(parte));
+          setLendo((l) => (l ? { ...l, feitas: l.feitas + 1 } : l));
+        } catch (e) {
+          falha = e instanceof Error ? e.message : "Falha ao ler.";
+        }
+      }
+    };
+    await Promise.all([trabalhador(), trabalhador(), trabalhador()]);
+    setLendo(null);
+    if (cancelado.current) return;
+    if (falha) return setErro(`${falha} O que já foi lido ficou guardado: clique em "Tentar de novo".`);
+
+    const linhas = plano.partes.flatMap((p) => lidas.current.get(p.numero)!.csv.split("\n").filter(Boolean));
+    const avisos = plano.partes.flatMap((p) => lidas.current.get(p.numero)!.avisos);
+    const csv = [CABECALHO_CSV, ...linhas].join("\n");
+    if (csv.length > 3_500_000) return setErro("Os lançamentos extraídos ficaram grandes demais para uma auditoria só. Envie um período menor.");
+    const ilegiveis = linhas.filter((l) => l.includes("ILEGIVEL")).length;
+    const nota =
+      `Os lançamentos abaixo foram extraídos automaticamente de um PDF de ${plano.paginas} páginas (${plano.nome}). ` +
+      (ilegiveis ? `${ilegiveis} linha(s) têm células ILEGIVEL. ` : "") +
+      (avisos.length ? `Avisos da leitura: ${avisos.slice(0, 5).join(" | ")}. ` : "");
+    const pedido = `${nota}\n\n${texto.trim() || "Audite este extrato: entradas, saídas, tarifas, duplicidades e divergências de saldo."}`;
+    const novoAnexo: Anexo = { nome: `${plano.nome} (${plano.paginas} páginas lidas)`, tipo: "texto", dados: csv };
+    setPlano(null);
+    await enviarComAnexo(pedido, novoAnexo);
+  }
+
+  function cancelarPlano() {
+    cancelado.current = true;
+    lidas.current = new Map();
+    setPlano(null);
+    setLendo(null);
+  }
+
   async function enviar() {
     if (loading || (!texto.trim() && !anexo)) return;
-    const novo: Turno = { papel: "usuario", texto: texto.trim(), ...(anexo ? { anexo } : {}) };
+    await enviarComAnexo(texto.trim(), anexo);
+  }
+
+  async function enviarComAnexo(textoEnviado: string, anexoEnviado: Anexo | null) {
+    const novo: Turno = { papel: "usuario", texto: textoEnviado, ...(anexoEnviado ? { anexo: anexoEnviado } : {}) };
     const historico = [...turnos, novo];
     setTurnos(historico);
     setTexto("");
@@ -143,7 +244,7 @@ export default function AuditorPage() {
       </div>
 
       <div className="text-xs rounded-lg p-3" style={{ background: "rgba(250,178,25,0.1)", border: "1px solid rgba(250,178,25,0.3)", color: "var(--text-secondary)" }}>
-        Antes de enviar, apague ou tape CPF, número da conta, cartão e senha. Em texto e CSV o sistema mascara CPF e cartão sozinho; <strong>em PDF, não</strong>. Nada fica salvo no JuriTech.
+        Antes de enviar, apague ou tape CPF, número da conta, cartão e senha. Em texto e CSV o sistema mascara CPF e cartão sozinho. PDF pequeno vai como está; PDF grande tem CPF e conta removidos durante a leitura. Nada fica salvo no JuriTech.
       </div>
 
       {turnos.length === 0 ? (
@@ -188,6 +289,43 @@ export default function AuditorPage() {
         </div>
       )}
 
+      {preparando && (
+        <p className="text-sm" style={{ color: "var(--text-muted)" }}>{preparando}</p>
+      )}
+
+      {plano && (
+        <Card className="space-y-3">
+          <div className="text-sm font-medium">Arquivo grande: vou ler por partes</div>
+          <div className="text-sm space-y-1" style={{ color: "var(--text-secondary)" }}>
+            <div>📎 {plano.nome} ({(plano.bytesTotal / 1e6).toFixed(1)} MB, {plano.paginas} páginas)</div>
+            <div>Será dividido em <strong>{plano.partes.length} partes</strong>. Cada uma é lida por um ajudante, 3 ao mesmo tempo, e depois o auditor confere tudo junto.</div>
+            <div>
+              Custo estimado: <strong>cerca de R$ {Math.max(1, Math.round(estimarCustoUsd(plano.paginas) * DOLAR_APROX))}</strong> na sua conta da Anthropic.
+              É uma estimativa e pode variar. Escaneado e borrado custa mais.
+            </div>
+            <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+              Se um número não estiver legível, ele é marcado como ILEGIVEL e não é chutado. CPF e conta são removidos na leitura.
+            </div>
+          </div>
+          {lendo ? (
+            <div className="space-y-1">
+              <div className="h-2 rounded-full overflow-hidden" style={{ background: "var(--surface-card-hover)" }}>
+                <div className="h-full" style={{ width: `${(lendo.feitas / lendo.total) * 100}%`, background: "var(--brand)" }} />
+              </div>
+              <div className="text-xs" style={{ color: "var(--text-muted)" }}>Lendo: parte {Math.min(lendo.feitas + 1, lendo.total)} de {lendo.total}…</div>
+              <button className="text-sm" style={{ color: "var(--text-secondary)" }} onClick={() => { cancelado.current = true; }}>Cancelar</button>
+            </div>
+          ) : (
+            <div className="flex gap-2 items-center">
+              <button className="px-4 py-2 rounded-lg text-sm font-medium" style={{ background: "var(--brand)", color: "var(--brand-ink)" }} onClick={confirmarLeitura}>
+                {jaTentou ? "Tentar de novo" : "Ler e auditar"}
+              </button>
+              <button className="text-sm" style={{ color: "var(--text-secondary)" }} onClick={cancelarPlano}>Cancelar</button>
+            </div>
+          )}
+        </Card>
+      )}
+
       <div className="space-y-2">
         {anexo && (
           <div className="text-xs flex items-center gap-2" style={{ color: "var(--text-secondary)" }}>
@@ -201,14 +339,14 @@ export default function AuditorPage() {
           placeholder="Cole os lançamentos ou diga o que quer calcular…"
           value={texto}
           onChange={(e) => setTexto(e.target.value)}
-          disabled={loading}
+          disabled={loading || !!lendo}
         />
         <div className="flex gap-2">
           <input ref={inputArquivo} type="file" accept=".pdf,.csv,.txt,.ofx" className="hidden" onChange={(e) => { escolher(e.target.files?.[0]); e.target.value = ""; }} />
-          <button className="px-4 py-2 rounded-lg text-sm" style={{ border: "1px solid var(--border-hairline)", color: "var(--text-secondary)" }} onClick={() => inputArquivo.current?.click()} disabled={loading}>
+          <button className="px-4 py-2 rounded-lg text-sm" style={{ border: "1px solid var(--border-hairline)", color: "var(--text-secondary)" }} onClick={() => inputArquivo.current?.click()} disabled={loading || !!lendo || !!preparando}>
             Anexar extrato
           </button>
-          <button className="px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50" style={{ background: "var(--brand)", color: "var(--brand-ink)" }} onClick={enviar} disabled={loading || (!texto.trim() && !anexo)}>
+          <button className="px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50" style={{ background: "var(--brand)", color: "var(--brand-ink)" }} onClick={enviar} disabled={loading || !!lendo || !!plano || (!texto.trim() && !anexo)}>
             {loading ? "Auditando…" : "Auditar"}
           </button>
         </div>
